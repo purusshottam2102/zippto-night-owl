@@ -104,7 +104,8 @@ k[1].metric("Repeat rate", f"{repeat_rate(f):.2f}%", border=True,
             help="Customers with 2 or more orders within the current filters")
 k[2].metric("On-time delivery", f"{100 * f.on_time.mean():.2f}%", border=True)
 
-t1, t2, t3, t4 = st.tabs(["📊 Overview", "🌙 Night vs Day", "🧪 Experiment", "🔍 Drill down"])
+t1, t2, t3, t4, t5 = st.tabs(["📊 Overview", "🌙 Night vs Day", "🧪 Experiment", "🔍 Drill down",
+                             "💡 Solutions"])
 
 # ---------- Tab 1: Overview ----------
 with t1:
@@ -190,3 +191,129 @@ with t4:
     orders = in_city[in_city.store_id == store].sort_values(["order_date", "hour"], ascending=False).head(500)
     st.dataframe(orders, hide_index=True, width="stretch")
     st.download_button("⬇️ Download these orders (CSV)", orders.to_csv(index=False), f"{store}_orders.csv")
+
+# ---------- Tab 5: Solutions (compare two plans with today) ----------
+with t5:
+    st.subheader("Compare two plans with today")
+    st.caption("Average night order, all cities, weeks 9 to 16. The filters on the left do not change this tab. "
+               "These are estimates, not tested results. Refunds are not deducted.")
+
+    base = df[(df.week_no >= 9) & (df.hour_band == NIGHT)]
+    now = dict(gmv=base.gmv.mean(), discount=base.discount.mean(), fee=base.delivery_fee.mean(),
+               rider=base.rider_cost.mean(), packaging=7.0,
+               per_store=2300 / base.store_cost.mean())        # orders per store per night today
+    orders_4w = len(base) / 2                                   # night orders in an average 4 weeks
+
+    def work_out(stores, fee, discount, express, packed, kept, rider, now=now):
+        """Margin per night order and 4-week total for one plan."""
+        goods = 0.22 * (now["gmv"] - discount)
+        express_income = 15 * express / 100
+        packaging = now["packaging"] * (1 - packed / 100)
+        per_store = now["per_store"] * (4 / stores) * (kept / 100)
+        store = 2300 / per_store
+        income = goods + fee + express_income
+        margin = income - rider - packaging - store
+        spare = income - rider - packaging                      # money left to pay for the store
+        need = 100 * 2300 / (now["per_store"] * (4 / stores) * spare) if spare > 0 else None
+        return {"Goods margin": goods, "Delivery fee": fee, "Express fee": express_income,
+                "Rider": rider, "Packaging": packaging, "Night store": store,
+                "Margin per order": margin, "4-week total": margin * orders_4w * kept / 100,
+                "need": need}
+
+    def choose(name, letter, fee_default):
+        with st.container(border=True):
+            st.markdown(f"### {name}")
+            stores = st.radio("Night stores per city", [4, 2], index=1, horizontal=True, key=letter + "s")
+            fee = st.radio("Delivery fee (Rs)", [0, 25], index=fee_default, horizontal=True, key=letter + "f")
+            disc = st.toggle("Keep giving discount", value=True, key=letter + "d")
+            express = st.slider("Customers paying Rs 15 for express (%)", 0, 50, 10, 5, key=letter + "e")
+            packed = st.slider("Orders that need no extra packaging (%)", 0, 80, 10, 10, key=letter + "p")
+            kept = st.slider("Orders we keep, compared with today (%)", 60, 120, 100, 5, key=letter + "k")
+            rider = st.slider("Rider cost per order (Rs)", 40, 70, 58, 1, key=letter + "r")
+        choice = dict(stores=stores, fee=fee, discount=now["discount"] if disc else 0.0,
+                      express=express, packed=packed, kept=kept, rider=rider)
+        return choice, work_out(**choice)
+
+    a, b = st.columns(2)
+    with a:
+        ca, ra = choose("Plan A", "A", 0)
+    with b:
+        cb, rb = choose("Plan B", "B", 1)
+
+    today = work_out(4, now["fee"], now["discount"], 0, 0, 100, now["rider"])
+    plans = {"Today": today, "Plan A": ra, "Plan B": rb}
+
+    k = st.columns(3)
+    for col, (name, r) in zip(k, plans.items()):
+        diff = r["Margin per order"] - today["Margin per order"]
+        col.metric(f"{name}: margin per order", f"Rs {r['Margin per order']:,.2f}",
+                   None if name == "Today" else f"{diff:,.2f} vs today", border=True)
+        col.metric(f"{name}: 4-week total", f"Rs {r['4-week total']:,.0f}", border=True)
+
+    with st.container(border=True):
+        st.subheader("Margin per order")
+        m = pd.DataFrame({"plan": list(plans), "rs": [r["Margin per order"] for r in plans.values()]})
+        chart(px.bar(m, x="plan", y="rs", text_auto=".2f", color="plan",
+                     color_discrete_sequence=["#94A3B8", "#4F46E5", "#0EA5E9"]), "Rs")
+
+    rows = [k for k in today if k not in ("need", "4-week total")]
+    st.dataframe(pd.DataFrame({n: {k: round(r[k], 2) for k in rows} for n, r in plans.items()}), width="stretch")
+
+    st.subheader("Business impact: good and bad points")
+
+    def points(c, r):
+        good, bad = [], []
+        if c["stores"] == 2:
+            good.append("Half the store cost per order. This is the biggest saving.")
+            bad.append("Stores are farther from customers: slower delivery and possibly more rider cost.")
+        else:
+            good.append("Delivery stays as fast as today.")
+            bad.append("Store cost stays high.")
+        if c["fee"] == 0:
+            good.append("Free delivery is easy to trust and may bring more orders. In the test the extra orders faded to zero by week 16.")
+            bad.append("No delivery income, so profit depends on order volume.")
+        else:
+            good.append("Rs 25 comes in on every order.")
+            bad.append("Some customers may order less.")
+        if c["discount"] == 0:
+            good.append(f"Saves Rs {0.22 * now['discount']:,.2f} of margin per order.")
+            bad.append("Customers who like offers may leave.")
+        else:
+            good.append("Offers keep customers interested.")
+            bad.append("Discount lowers margin.")
+        if c["express"]:
+            good.append("Customers in a hurry can pay for speed. It is their choice.")
+            bad.append("A late express order breaks trust. Extra rider cost is not included.")
+        if c["packed"]:
+            good.append("Less packaging: lower cost and less waste.")
+            bad.append("Needs clear rules on what must still be packed (cold, leaking or fragile items).")
+        return good, bad
+
+    a, b = st.columns(2)
+    for col, name, c, r in ((a, "Plan A", ca, ra), (b, "Plan B", cb, rb)):
+        with col.container(border=True):
+            st.markdown(f"### {name}")
+            if r["need"] is None:
+                st.error("Loses money at any number of orders.")
+            elif r["Margin per order"] >= 0:
+                st.success(f"Profitable. It stays so while we keep at least {r['need']:.0f}% of today's orders.")
+            else:
+                st.error(f"Loss. It needs at least {r['need']:.0f}% of today's orders to break even.")
+            good, bad = points(c, r)
+            st.markdown("**Good**\n" + "".join(f"\n- {x}" for x in good))
+            st.markdown("**Bad**\n" + "".join(f"\n- {x}" for x in bad))
+
+    st.subheader("Check each city: a plan can win overall and still lose in one city")
+    rows = []
+    for city_name, g in base.groupby("city"):
+        local = dict(gmv=g.gmv.mean(), discount=g.discount.mean(), fee=g.delivery_fee.mean(),
+                     rider=g.rider_cost.mean(), packaging=7.0, per_store=2300 / g.store_cost.mean())
+        row = {"City": city_name}
+        for name, c in (("Today", None), ("Plan A", ca), ("Plan B", cb)):
+            if c is None:
+                r = work_out(4, local["fee"], local["discount"], 0, 0, 100, local["rider"], now=local)
+            else:
+                r = work_out(**{**c, "discount": local["discount"] if c["discount"] else 0.0}, now=local)
+            row[name] = round(r["Margin per order"], 2)
+        rows.append(row)
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
