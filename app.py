@@ -220,11 +220,34 @@ with t5:
                 "Margin per order": margin, "4-week total": margin * orders_4w * kept / 100,
                 "need": need}
 
+    # ---------- Final plan ----------
+    st.subheader("Final plan")
+    FINAL = {"Bengaluru": (0, True), "Mumbai": (0, True),      # city: (delivery fee, keep discount)
+             "Gurugram": (15, False), "Hyderabad": (15, False)}
+    final_rows = []
+    for city_name, g in base.groupby("city"):
+        local = dict(gmv=g.gmv.mean(), discount=g.discount.mean(), fee=g.delivery_fee.mean(),
+                     rider=g.rider_cost.mean(), packaging=7.0, per_store=2300 / g.store_cost.mean())
+        fee, keep = FINAL[city_name]
+        r = work_out(2, fee, local["discount"] if keep else 0.0, 10, 10, 100, local["rider"], now=local)
+        final_rows.append({"City": city_name, "Delivery fee (Rs)": fee, "Discount": "Yes" if keep else "No",
+                           "Margin per order today": round(g.margin.mean(), 2),
+                           "Margin per order in plan": round(r["Margin per order"], 2),
+                           "4-week total (Rs)": round(r["Margin per order"] * len(g) / 2)})
+    final = pd.DataFrame(final_rows)
+    k = st.columns(2)
+    k[0].metric("Final plan: 4-week total", f"Rs {final['4-week total (Rs)'].sum():,.0f}", border=True)
+    k[1].metric("Final plan: margin per order", f"Rs {final['4-week total (Rs)'].sum() / orders_4w:,.2f}", border=True)
+    st.dataframe(final, hide_index=True, width="stretch")
+    st.caption("2 night stores per city, 10% of customers pay Rs 15 express, 10% of orders need no packaging. "
+               "Assumes order numbers stay the same. Not tested.")
+    st.subheader("Try other plans")
+
     def choose(name, letter, fee_default):
         with st.container(border=True):
             st.markdown(f"### {name}")
             stores = st.radio("Night stores per city", [4, 2], index=1, horizontal=True, key=letter + "s")
-            fee = st.radio("Delivery fee (Rs)", [0, 25], index=fee_default, horizontal=True, key=letter + "f")
+            fee = st.radio("Delivery fee (Rs)", [0, 10, 15, 25], index=fee_default, horizontal=True, key=letter + "f")
             disc = st.toggle("Keep giving discount", value=True, key=letter + "d")
             express = st.slider("Customers paying Rs 15 for express (%)", 0, 50, 10, 5, key=letter + "e")
             packed = st.slider("Orders that need no extra packaging (%)", 0, 80, 10, 10, key=letter + "p")
@@ -238,7 +261,7 @@ with t5:
     with a:
         ca, ra = choose("Plan A", "A", 0)
     with b:
-        cb, rb = choose("Plan B", "B", 1)
+        cb, rb = choose("Plan B", "B", 3)
 
     today = work_out(4, now["fee"], now["discount"], 0, 0, 100, now["rider"])
     plans = {"Today": today, "Plan A": ra, "Plan B": rb}
@@ -273,7 +296,7 @@ with t5:
             good.append("Free delivery is easy to trust and may bring more orders. In the test the extra orders faded to zero by week 16.")
             bad.append("No delivery income, so profit depends on order volume.")
         else:
-            good.append("Rs 25 comes in on every order.")
+            good.append(f"Rs {c['fee']} comes in on every order.")
             bad.append("Some customers may order less.")
         if c["discount"] == 0:
             good.append(f"Saves Rs {0.22 * now['discount']:,.2f} of margin per order.")
